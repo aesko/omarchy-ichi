@@ -109,6 +109,15 @@ first() { hc clients -j | jq -r --argjson w "$1" '[.[] | select(.workspace.id==$
 plain() { [[ $(gaps "$1") == "[10,10,10,10]" ]]; }
 inset() { local g; g=$(gaps "$1"); [[ $g != "null" && $g != "[10,10,10,10]" ]]; }
 note() { tail -1 "$NOTES"; }
+# For eventually and check, which run their command again on every try: a
+# value read with $(...) in the call itself is read once, before the first.
+more_than() { (( $(count "$1") > $2 )); }
+fewer_than() { (( $(count "$1") < $2 )); }
+floats_are() { [[ $(floats "$1") == "$2" ]]; }
+unset_or_plain() { [[ $(gaps "$1") == null ]] || plain "$1"; }
+# What a failed check on a workspace's gaps shows: a lone window is inset, so
+# the window count tells a missed inset from a window that never went.
+state() { echo "gaps $(gaps "$1"), $(count "$1") window(s)"; }
 
 # Waits up to about three seconds for a condition, so a slow machine does not
 # fail a check that only needed another moment.
@@ -120,16 +129,42 @@ eventually() {
   return 1
 }
 # DETAIL, when set, is a command whose output explains a failure, run only
-# once the check has failed so it shows the state that failed.
+# once the check has failed so it shows the state that failed. Without it, a
+# failed inset or plain check shows its workspace's state.
 check() {
-  local name=$1; shift
-  if eventually "$@"; then pass "$name"; else fail "$name" "$([[ -n ${DETAIL:-} ]] && eval "$DETAIL")"; fi
+  local name=$1 detail; shift
+  if eventually "$@"; then pass "$name"; return; fi
+  if [[ -n ${DETAIL:-} ]]; then
+    detail=$(eval "$DETAIL")
+  elif [[ $1 == inset || $1 == plain ]]; then
+    detail=$(state "$2")
+  fi
+  fail "$name" "${detail:-}"
 }
 
+# Opening, closing and moving wait for the window count to change rather
+# than a set time: on a cold first run a foot window can take longer than
+# that, and a window left behind failed every later check on its workspace.
+# The sleep after gives Ichi the event.
 focus() { hc dispatch "hl.dsp.focus({ workspace = \"$1\" })" >/dev/null; sleep 0.3; }
-open() { local n; n=$(count "$1"); hc dispatch 'hl.dsp.exec_cmd("foot")' >/dev/null; eventually test "$(count "$1")" -gt "$n"; sleep 0.3; }
-close() { hc dispatch "hl.dsp.window.close({ window = \"address:$(first "$1")\" })" >/dev/null; sleep 0.5; }
-move() { hc dispatch "hl.dsp.window.move({ workspace = \"$2\", follow = false, window = \"address:$(first "$1")\" })" >/dev/null; sleep 0.5; }
+open() {
+  local n; n=$(count "$1")
+  hc dispatch 'hl.dsp.exec_cmd("foot")' >/dev/null
+  eventually more_than "$1" "$n" || echo "note: no window opened on workspace $1"
+  sleep 0.3
+}
+close() {
+  local n; n=$(count "$1")
+  hc dispatch "hl.dsp.window.close({ window = \"address:$(first "$1")\" })" >/dev/null
+  eventually fewer_than "$1" "$n" || echo "note: the window on workspace $1 did not close"
+  sleep 0.3
+}
+move() {
+  local n; n=$(count "$1")
+  hc dispatch "hl.dsp.window.move({ workspace = \"$2\", follow = false, window = \"address:$(first "$1")\" })" >/dev/null
+  eventually fewer_than "$1" "$n" || echo "note: the window did not leave workspace $1"
+  sleep 0.3
+}
 mode() { hc eval "o.workspace_mode({ workspace = \"$1\", mode = \"$2\" })" >/dev/null; sleep 0.5; }
 reload() { hc reload >/dev/null; sleep 1.5; }
 
@@ -142,7 +177,7 @@ errors=$(hc configerrors | tr -d '\n')
 # The core: one tiled window insets, a second gives the space back.
 focus 2
 open 2
-DETAIL='echo "gaps $(gaps 2)"' check "one tiled window is inset" inset 2
+check "one tiled window is inset" inset 2
 open 2
 check "a second tiled window restores the normal gaps" plain 2
 close 2
@@ -154,7 +189,7 @@ check "closing it brings the inset back" inset 2
 box_ratio() { hc monitors -j | jq --argjson g "$(gaps 2)" '.[0] | ((.width / .scale) - $g[1] - $g[3]) / ((.height / .scale) - $g[0] - $g[2])'; }
 near43() { local r; r=$(box_ratio); awk -v r="$r" 'BEGIN { exit !(r > 1.32 && r < 1.35) }'; }
 hc eval 'ichi.set_aspect(4, 3, "2")' >/dev/null
-DETAIL='echo "gaps $(gaps 2)"' check "an aspect workspace is inset" inset 2
+check "an aspect workspace is inset" inset 2
 full=$(gaps 2)
 hc eval 'ichi.set_scale(50, "2")' >/dev/null
 grown() { local g; g=$(gaps 2); [[ $g != "$full" ]] && jq -en --argjson a "$full" --argjson b "$g" '$b[0] > $a[0] and $b[1] > $a[1] and $b[2] > $a[2] and $b[3] > $a[3]' >/dev/null; }
@@ -171,28 +206,28 @@ DETAIL='echo "gaps $half, then $(gaps 2)"' check "starting from the box on scree
 hc eval 'ichi.reset("2")' >/dev/null
 focus 4
 open 4
-check "a workspace that is off keeps its normal gaps" test "$(gaps 4)" = null -o "$(gaps 4)" = "[10,10,10,10]"
+DETAIL='state 4' check "a workspace that is off keeps its normal gaps" unset_or_plain 4
 close 4
 
 if (( with_omarchy )); then
   # Omarchy's floating layout floats every window, leaving nothing to inset.
   focus 2
   mode 2 floating
-  check "a floating workspace floats its window" test "$(floats 2)" = "[true]"
+  DETAIL='echo "floating $(floats 2)"' check "a floating workspace floats its window" floats_are 2 "[true]"
   check "and keeps the normal gaps" plain 2
   open 2
-  check "a window opened there floats too" test "$(floats 2)" = "[true]"
+  DETAIL='echo "floating $(floats 2)"' check "a window opened there floats too" floats_are 2 "[true]"
   focus 3
   open 3
   check "a lone tiled window on another workspace is inset" inset 3
   move 3 2
-  check "carried into the floating workspace, it floats" test "$(floats 2)" = "[true]"
+  DETAIL='echo "floating $(floats 2)"' check "carried into the floating workspace, it floats" floats_are 2 "[true]"
   check "and the floating workspace keeps the normal gaps" plain 2
   move 2 4
   move 2 3
   check "carried out to a workspace of its own, it tiles and is inset" inset 3
   mode 2 dwindle
-  check "tiled again, the floating workspace's window tiles" test "$(floats 2)" = "[false]"
+  DETAIL='echo "floating $(floats 2)"' check "tiled again, the floating workspace's window tiles" floats_are 2 "[false]"
   check "and is inset again" inset 2
   mode 2 scrolling
   check "a scrolling workspace is inset" inset 2
