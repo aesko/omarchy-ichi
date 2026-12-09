@@ -1199,6 +1199,26 @@ check("a ratio on a workspace with no monitor starts from the defaults",
 M.config.workspaces["99"] = nil
 M.save()
 
+-- Keys tonumber reads as the same number, in either order in the table, are
+-- written in one order, so the same config always saves as the same file.
+do
+  local orders = {}
+  for _, keys in ipairs({ { "2", "2 ", "02", "0x2", "b" }, { "b", "0x2", "02", "2 ", "2" } }) do
+    local cfg = M.parse_config("{}")
+    for _, k in ipairs(keys) do
+      cfg.workspaces[k] = { mode = "default" }
+    end
+    local text = M.encode_config(cfg)
+    orders[#orders + 1] = {}
+    for key in text:gmatch('\n    "([^"]*)":') do
+      table.insert(orders[#orders], key)
+    end
+  end
+  local first, second = table.concat(orders[1], "|"), table.concat(orders[2], "|")
+  check("workspaces that read as the same number save in one order", first == second and first == "02|2|0x2|2 |b",
+    first .. " / " .. second)
+end
+
 os.remove(M.config_path)
 os.remove(M.previous_config_path)
 

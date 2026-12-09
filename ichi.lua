@@ -615,11 +615,20 @@ function M.encode_config(cfg)
     ids[#ids + 1] = id
   end
   -- Numeric workspaces in numeric order, then named ones alphabetically, so
-  -- the file reads the way a person would write it.
+  -- the file reads the way a person would write it. Only digits make a
+  -- number here: tonumber would read "2 " and "0x2" as 2 too, and two keys
+  -- that tie come out in whatever order the table held them, so the same
+  -- config could be written two ways. Equal numbers, "7" and "07", go by
+  -- their text.
+  local function numeric(key)
+    return key:match("^%-?%d+$") and tonumber(key)
+  end
   table.sort(ids, function(a, b)
-    local na, nb = tonumber(a), tonumber(b)
-    if na and nb then
+    local na, nb = numeric(a), numeric(b)
+    if na and nb and na ~= nb then
       return na < nb
+    elseif na and nb then
+      return a < b
     elseif na then
       return true
     elseif nb then
