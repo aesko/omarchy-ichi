@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.2 — 2026-12-09
 
 The panel and Ichi now read a hand-edited config the same way, so the panel
 never shows a size Hyprland is not applying. Nothing to do: a file Ichi wrote
