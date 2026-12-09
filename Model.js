@@ -11,6 +11,8 @@ var LOADER_LINE = LOADER_MARK + "\n" +
 
 // Every size is clamped between these; mirrors ichi.lua's M.limits.
 var LIMITS = { min: 10, max: 100 }
+// The largest pixel cap; mirrors ichi.lua's M.max_cap.
+var MAX_CAP = 100000
 
 // How much of a name the panel and the bar show, in characters. Names are
 // stored whole and commands take them whole; only what is drawn is cut, with
@@ -154,27 +156,39 @@ function clamp(value, lo, hi) {
   return Math.max(lo, Math.min(hi, value))
 }
 
+// A field's value when it is a finite JSON number, as ichi.lua reads it: a
+// string, null, true or an array where a number belongs means the field is
+// not set, rather than whatever Number() would make of it.
+function num(value) {
+  return typeof value === "number" && isFinite(value) ? value : undefined
+}
+
+// An object to read fields from: an array, or any other value, has none.
+function fieldsOf(value) {
+  return value && typeof value === "object" && !Array.isArray(value) ? value : {}
+}
+
 // `true` (or mode "default") follows the defaults; "size" and "aspect" are
 // fixed for that workspace. An aspect entry's scale is the percent of the
 // largest box of its ratio, 100 when the file leaves it out.
 function normalizeEntry(entry, defaults, min) {
   if (entry === true) return { mode: "default" }
   if (entry === false) return false
-  if (!entry || typeof entry !== "object") return null
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null
   if (entry.mode === "default") return { mode: "default" }
   if (entry.mode === "aspect") {
     var ratio = Array.isArray(entry.ratio) ? entry.ratio : []
-    var rw = Number(ratio[0]), rh = Number(ratio[1])
+    var rw = num(ratio[0]), rh = num(ratio[1])
     if (!(rw > 0) || !(rh > 0)) return null
-    var scale = Number(entry.scale)
-    scale = clamp(Math.floor(isFinite(scale) && entry.scale !== null ? scale : 100), min, LIMITS.max)
+    var scale = num(entry.scale)
+    scale = clamp(Math.floor(scale !== undefined ? scale : 100), min, LIMITS.max)
     return { mode: "aspect", ratio: [rw, rh], scale: scale }
   }
-  var width = Number(entry.width), height = Number(entry.height)
+  var width = num(entry.width), height = num(entry.height)
   return {
     mode: "size",
-    width: clamp(Math.floor(isFinite(width) ? width : defaults.width), min, LIMITS.max),
-    height: clamp(Math.floor(isFinite(height) ? height : defaults.height), min, LIMITS.max),
+    width: clamp(Math.floor(width !== undefined ? width : defaults.width), min, LIMITS.max),
+    height: clamp(Math.floor(height !== undefined ? height : defaults.height), min, LIMITS.max),
   }
 }
 
@@ -183,46 +197,52 @@ function normalizeConfig(document) {
   var config = defaultConfig()
   if (!document || typeof document !== "object") return config
 
-  var defaults = document.defaults || {}
-  var settings = document.settings || {}
+  var defaults = fieldsOf(document.defaults)
+  var settings = fieldsOf(document.settings)
   var min = LIMITS.min
-  if (isFinite(Number(defaults.width))) config.defaults.width = clamp(Math.floor(Number(defaults.width)), min, LIMITS.max)
-  if (isFinite(Number(defaults.height))) config.defaults.height = clamp(Math.floor(Number(defaults.height)), min, LIMITS.max)
-  if (Number(defaults.max_width) > 0) config.defaults.max_width = Math.floor(Number(defaults.max_width))
-  if (Number(defaults.max_height) > 0) config.defaults.max_height = Math.floor(Number(defaults.max_height))
-  if (isFinite(Number(defaults.align_x))) config.defaults.align_x = clamp(Math.floor(Number(defaults.align_x)), 0, 100)
-  if (isFinite(Number(defaults.align_y))) config.defaults.align_y = clamp(Math.floor(Number(defaults.align_y)), 0, 100)
-  if (isFinite(Number(settings.step))) config.settings.step = clamp(Math.floor(Number(settings.step)), 1, 25)
-  if (isFinite(Number(settings.fine_step))) config.settings.fine_step = clamp(Math.floor(Number(settings.fine_step)), 1, 25)
+  // Each field is set only when the file holds a number there; floor, then
+  // clamp, as ichi.lua does.
+  function set(target, key, value, lo, hi) {
+    if (value !== undefined) target[key] = clamp(Math.floor(value), lo, hi)
+  }
+  set(config.defaults, "width", num(defaults.width), min, LIMITS.max)
+  set(config.defaults, "height", num(defaults.height), min, LIMITS.max)
+  if (num(defaults.max_width) > 0) set(config.defaults, "max_width", defaults.max_width, 0, MAX_CAP)
+  if (num(defaults.max_height) > 0) set(config.defaults, "max_height", defaults.max_height, 0, MAX_CAP)
+  set(config.defaults, "align_x", num(defaults.align_x), 0, 100)
+  set(config.defaults, "align_y", num(defaults.align_y), 0, 100)
+  set(config.settings, "step", num(settings.step), 1, 25)
+  set(config.settings, "fine_step", num(settings.fine_step), 1, 25)
   if (NOTIFY_LEVELS.indexOf(settings.notify) !== -1) config.settings.notify = settings.notify
   config.settings.all_workspaces = settings.all_workspaces === true
   config.settings.paused = settings.paused === true
-  if (isFinite(Number(settings.max_windows))) config.settings.max_windows = clamp(Math.floor(Number(settings.max_windows)), 1, 10)
+  set(config.settings, "max_windows", num(settings.max_windows), 1, 10)
 
-  var monitors = document.monitors || {}
+  var monitors = fieldsOf(document.monitors)
   for (var mkey in monitors) {
     var raw = monitors[mkey]
-    if (!raw || typeof raw !== "object") continue
+    if (!mkey || !raw || typeof raw !== "object" || Array.isArray(raw)) continue
     var block = { key: mkey }
-    if (isFinite(Number(raw.width))) block.width = clamp(Math.floor(Number(raw.width)), min, LIMITS.max)
-    if (isFinite(Number(raw.height))) block.height = clamp(Math.floor(Number(raw.height)), min, LIMITS.max)
-    if (isFinite(Number(raw.max_width))) block.max_width = Math.max(0, Math.floor(Number(raw.max_width)))
-    if (isFinite(Number(raw.max_height))) block.max_height = Math.max(0, Math.floor(Number(raw.max_height)))
-    if (isFinite(Number(raw.align_x))) block.align_x = clamp(Math.floor(Number(raw.align_x)), 0, 100)
-    if (isFinite(Number(raw.align_y))) block.align_y = clamp(Math.floor(Number(raw.align_y)), 0, 100)
+    set(block, "width", num(raw.width), min, LIMITS.max)
+    set(block, "height", num(raw.height), min, LIMITS.max)
+    set(block, "max_width", num(raw.max_width), 0, MAX_CAP)
+    set(block, "max_height", num(raw.max_height), 0, MAX_CAP)
+    set(block, "align_x", num(raw.align_x), 0, 100)
+    set(block, "align_y", num(raw.align_y), 0, 100)
     // Only a literal false switches a monitor off, as in ichi.lua: a veto
     // should have to be asked for rather than arrived at by a typo.
     if (raw.enabled === false) block.enabled = false
     config.monitors.push(block)
   }
 
-  var presets = document.presets || {}
+  var presets = fieldsOf(document.presets)
   for (var name in presets) {
+    if (!name) continue
     var preset = normalizeEntry(presets[name], config.defaults, min)
     if (preset) config.presets.push({ name: name, entry: preset })
   }
 
-  var workspaces = document.workspaces || {}
+  var workspaces = fieldsOf(document.workspaces)
   for (var key in workspaces) {
     // Keys are workspace names. Hyprland names a numeric workspace by its
     // number, so "2" still means workspace 2.

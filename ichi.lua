@@ -43,6 +43,10 @@ M.workspace_layouts_dir = STATE_HOME .. "/omarchy/workspace-layouts"
 -- floor was a setting, min_percent, until 0.7; lowering it later breaks
 -- nothing, raising it would clamp sizes people have stored.
 M.limits = { min = 10, max = 100 }
+-- The largest pixel cap, max_width or max_height, that a setting or the file
+-- can hold: far past any display, and small enough to stay an integer, so a
+-- hand-edited 1e20 cannot stop the file being saved.
+M.max_cap = 100000
 -- Hyprland's own layouts. Anything else is a plugin-registered layout that
 -- owns how its workspace tiles, and Ichi yields to it.
 M.builtin_layouts = { dwindle = true, master = true, scrolling = true, monocle = true }
@@ -254,9 +258,11 @@ function M.gaps_for(usable_w, usable_h, entry, base)
   }
 end
 
--- The config is a fixed, flat shape, so a real JSON parser is not needed; a
--- hand-edit that gets something wrong loses that entry, not the file. Keys
--- are read as real JSON strings, though. A workspace key is the live
+-- The config is a fixed, flat shape, so this reads JSON only as far as it
+-- needs to: a hand-edit that gets something wrong loses that entry, not the
+-- file. Within that, every value is read the way the panel's JSON.parse reads
+-- it, so the two never show and apply different settings. Keys are read as
+-- real JSON strings. A workspace key is the live
 -- workspace's name, which M.json_string escapes rather than rewrites, so a
 -- reader that took the text between two quotes would never find a name with
 -- a quote or backslash in it again, and one with a brace in it would end its
@@ -357,12 +363,58 @@ local function closing(text, open)
   end
 end
 
--- The members of an object's body, in file order, as { key = ..., value =
--- ... }: the value is true, false, or the text inside an object's braces.
--- Any other value, a number, a string, an array or a typo, is passed over, and
--- so is a key that is empty or does not decode.
+-- The JSON value at `pos`, as a kind, a value and where it ends. An object or
+-- array comes back as the text between its brackets, a string decoded, a
+-- number as a number. Anything else, a typo or a number too large to be
+-- finite, is "unusable", as the shell side's JSON.parse and isFinite would
+-- make it; the kind is nil only when nothing after it can be found.
+local function read_value(text, pos)
+  local c = text:sub(pos, pos)
+  if c == "{" or c == "[" then
+    local close = closing(text, pos)
+    if close == nil then
+      return nil
+    end
+    return c == "{" and "object" or "array", text:sub(pos + 1, close - 1), close + 1
+  elseif c == '"' then
+    local s, after = read_string(text, pos)
+    if s then
+      return "string", s, after
+    end
+    after = skip_string(text, pos)
+    if after == nil then
+      return nil
+    end
+    return "unusable", nil, after
+  end
+  local word = text:match("^%a+", pos)
+  if word == "true" or word == "false" then
+    return "boolean", word == "true", pos + #word
+  elseif word == "null" then
+    return "null", nil, pos + 4
+  end
+  -- JSON's number grammar: a fraction and an exponent are both allowed, so
+  -- 6.5e1 is 65 here as it is in the panel.
+  local stop = text:match("^-?%d+()", pos)
+  if stop == nil then
+    return "unusable", nil, pos
+  end
+  stop = text:match("^%.%d+()", stop) or stop
+  stop = text:match("^[eE][+-]?%d+()", stop) or stop
+  local n = tonumber(text:sub(pos, stop - 1))
+  if n == nil or n ~= n or n == math.huge or n == -math.huge then
+    return "unusable", nil, stop
+  end
+  return "number", n, stop
+end
+
+-- The members of an object's body, in file order, as { key, kind, value }
+-- (see read_value). Only the object's own members: what is inside a nested
+-- object, an array or a string is passed over with it. A key given twice
+-- keeps its first place and takes its last value, as JSON.parse does, and a
+-- key that is empty or does not decode is left out.
 local function members(body)
-  local list, pos = {}, 1
+  local list, index, pos = {}, {}, 1
   while true do
     local quote = body:find('"', pos, true)
     if quote == nil then
@@ -378,24 +430,57 @@ local function members(body)
     pos = after
     local at = body:match("^%s*:%s*()", after)
     if at then
-      local value
-      if body:find("^true", at) then
-        value, pos = true, at + 4
-      elseif body:find("^false", at) then
-        value, pos = false, at + 5
-      elseif body:sub(at, at) == "{" then
-        local close = closing(body, at)
-        if close == nil then
-          return list
-        end
-        value, pos = body:sub(at + 1, close - 1), close + 1
-      else
-        pos = at
+      local kind, value, stop = read_value(body, at)
+      if kind == nil then
+        return list
       end
-      if value ~= nil and key ~= nil and key ~= "" then
-        list[#list + 1] = { key = key, value = value }
+      pos = stop
+      if key ~= nil and key ~= "" then
+        local i = index[key]
+        if i then
+          list[i].kind, list[i].value = kind, value
+        else
+          list[#list + 1] = { key = key, kind = kind, value = value }
+          index[key] = #list
+        end
       end
     end
+  end
+end
+
+-- An object's members by key.
+local function fields(body)
+  local by_key = {}
+  for _, m in ipairs(members(body or "")) do
+    by_key[m.key] = m
+  end
+  return by_key
+end
+
+-- A field's value when it is of that kind, else nil: "65", null, true or
+-- [65] where a number belongs mean the field is not set, not 65 or 0.
+local function field(f, key, kind)
+  local m = f[key]
+  if m and m.kind == kind then
+    return m.value
+  end
+  return nil
+end
+
+-- The values of an array's body, in order, as { kind, value }.
+local function elements(body)
+  local list, pos = {}, 1
+  while true do
+    pos = body:match("^[%s,]*()", pos)
+    if pos > #body then
+      return list
+    end
+    local kind, value, stop = read_value(body, pos)
+    if kind == nil or stop == pos then
+      return list
+    end
+    list[#list + 1] = { kind = kind, value = value }
+    pos = stop
   end
 end
 
@@ -407,7 +492,7 @@ local function blocks(text)
   local close = open and closing(text, open)
   if close then
     for _, m in ipairs(members(text:sub(open + 1, close - 1))) do
-      if type(m.value) == "string" then
+      if m.kind == "object" then
         found[m.key] = m.value
       end
     end
@@ -415,24 +500,20 @@ local function blocks(text)
   return found
 end
 
-local function number_field(body, key)
-  return tonumber(body:match('"' .. key .. '"%s*:%s*(-?%d+%.?%d*)'))
-end
-
-local function string_field(body, key)
-  return body:match('"' .. key .. '"%s*:%s*"([^"]*)"')
-end
-
 -- One "{ ... }" entry body, or nil when it does not describe anything usable.
 local function parse_entry(body, defaults)
-  local rw, rh = body:match('"ratio"%s*:%s*%[%s*(%d+%.?%d*)%s*,%s*(%d+%.?%d*)%s*%]')
+  local f = fields(body)
+  local ratio = elements(field(f, "ratio", "array") or "")
+  local function number_at(i)
+    return ratio[i] and ratio[i].kind == "number" and ratio[i].value or nil
+  end
   return M.normalize_entry({
-    mode = body:match('"mode"%s*:%s*"(%a+)"'),
-    width = number_field(body, "width"),
-    height = number_field(body, "height"),
-    ratio_w = rw,
-    ratio_h = rh,
-    scale = number_field(body, "scale"),
+    mode = field(f, "mode", "string"),
+    width = field(f, "width", "number"),
+    height = field(f, "height", "number"),
+    ratio_w = number_at(1),
+    ratio_h = number_at(2),
+    scale = field(f, "scale", "number"),
   }, defaults)
 end
 
@@ -443,51 +524,54 @@ function M.parse_config(text)
   end
 
   local top = blocks(text)
-  local defaults = top.defaults or ""
-  local settings = top.settings or ""
+  local defaults = fields(top.defaults)
+  local settings = fields(top.settings)
   local min = M.limits.min
-  cfg.defaults.width = clamp(math.floor(number_field(defaults, "width") or 70), min, M.limits.max)
-  cfg.defaults.height = clamp(math.floor(number_field(defaults, "height") or 80), min, M.limits.max)
-  cfg.defaults.max_width = math.max(0, math.floor(number_field(defaults, "max_width") or 0))
-  cfg.defaults.max_height = math.max(0, math.floor(number_field(defaults, "max_height") or 0))
-  cfg.defaults.align_x = clamp(math.floor(number_field(defaults, "align_x") or 50), 0, 100)
-  cfg.defaults.align_y = clamp(math.floor(number_field(defaults, "align_y") or 50), 0, 100)
-  cfg.settings.step = clamp(math.floor(number_field(settings, "step") or 5), 1, 25)
-  cfg.settings.fine_step = clamp(math.floor(number_field(settings, "fine_step") or 1), 1, 25)
-  local notify = string_field(settings, "notify")
+  local function number(f, key, fallback)
+    return math.floor(field(f, key, "number") or fallback)
+  end
+  cfg.defaults.width = clamp(number(defaults, "width", 70), min, M.limits.max)
+  cfg.defaults.height = clamp(number(defaults, "height", 80), min, M.limits.max)
+  cfg.defaults.max_width = clamp(number(defaults, "max_width", 0), 0, M.max_cap)
+  cfg.defaults.max_height = clamp(number(defaults, "max_height", 0), 0, M.max_cap)
+  cfg.defaults.align_x = clamp(number(defaults, "align_x", 50), 0, 100)
+  cfg.defaults.align_y = clamp(number(defaults, "align_y", 50), 0, 100)
+  cfg.settings.step = clamp(number(settings, "step", 5), 1, 25)
+  cfg.settings.fine_step = clamp(number(settings, "fine_step", 1), 1, 25)
+  local notify = field(settings, "notify", "string")
   if M.notify_levels[notify] then
     cfg.settings.notify = notify
   end
-  cfg.settings.all_workspaces = settings:match('"all_workspaces"%s*:%s*(%a+)') == "true"
-  cfg.settings.paused = settings:match('"paused"%s*:%s*(%a+)') == "true"
-  cfg.settings.max_windows = clamp(math.floor(number_field(settings, "max_windows") or 1), 1, 10)
+  cfg.settings.all_workspaces = field(settings, "all_workspaces", "boolean") == true
+  cfg.settings.paused = field(settings, "paused", "boolean") == true
+  cfg.settings.max_windows = clamp(number(settings, "max_windows", 1), 1, 10)
 
   for _, m in ipairs(members(top.monitors or "")) do
-    if type(m.value) == "string" then
-      local body = m.value
+    if m.kind == "object" then
+      local f = fields(m.value)
       local block = { key = m.key }
-      for _, field in ipairs({ "width", "height" }) do
-        local v = number_field(body, field)
+      for _, key in ipairs({ "width", "height" }) do
+        local v = field(f, key, "number")
         if v then
-          block[field] = clamp(math.floor(v), min, M.limits.max)
+          block[key] = clamp(math.floor(v), min, M.limits.max)
         end
       end
-      for _, field in ipairs({ "max_width", "max_height" }) do
-        local v = number_field(body, field)
+      for _, key in ipairs({ "max_width", "max_height" }) do
+        local v = field(f, key, "number")
         if v then
-          block[field] = math.max(0, math.floor(v))
+          block[key] = clamp(math.floor(v), 0, M.max_cap)
         end
       end
-      for _, field in ipairs({ "align_x", "align_y" }) do
-        local v = number_field(body, field)
+      for _, key in ipairs({ "align_x", "align_y" }) do
+        local v = field(f, key, "number")
         if v then
-          block[field] = clamp(math.floor(v), 0, 100)
+          block[key] = clamp(math.floor(v), 0, 100)
         end
       end
       -- Only a literal false switches a display off. An absent field, and
       -- anything that is not a boolean, leave it on: a veto should have to be
       -- asked for, not arrived at by a typo.
-      if body:match('"enabled"%s*:%s*(%a+)') == "false" then
+      if field(f, "enabled", "boolean") == false then
         block.enabled = false
       end
       cfg.monitors[#cfg.monitors + 1] = block
@@ -499,7 +583,7 @@ function M.parse_config(text)
     local entry
     if m.value == true then
       entry = { mode = "default" }
-    elseif m.value then
+    elseif m.kind == "object" then
       entry = parse_entry(m.value, cfg.defaults)
     end
     if entry then
@@ -510,14 +594,13 @@ function M.parse_config(text)
   -- Keys are workspace names. Hyprland names a numeric workspace by its
   -- number, so "2" keeps meaning workspace 2 and a 0.3 config still loads.
   -- An explicit false is an off, which only means something with
-  -- all_workspaces on. A key given twice takes its last value, as JSON.parse
-  -- does on the shell side.
+  -- all_workspaces on.
   for _, m in ipairs(members(top.workspaces or "")) do
     if m.value == true then
       cfg.workspaces[m.key] = { mode = "default" }
     elseif m.value == false then
       cfg.workspaces[m.key] = false
-    else
+    elseif m.kind == "object" then
       cfg.workspaces[m.key] = parse_entry(m.value, cfg.defaults)
     end
   end
@@ -1422,8 +1505,8 @@ M.settable = {
   ["settings.paused"] = { parse = parse_bool, about = "on or off", apply = true },
   ["defaults.width"] = { parse = parse_int(M.limits.min, M.limits.max), about = percent, apply = true },
   ["defaults.height"] = { parse = parse_int(M.limits.min, M.limits.max), about = percent, apply = true },
-  ["defaults.max_width"] = { parse = parse_int(0, 100000), about = "a number of pixels, 0 for no cap", apply = true },
-  ["defaults.max_height"] = { parse = parse_int(0, 100000), about = "a number of pixels, 0 for no cap", apply = true },
+  ["defaults.max_width"] = { parse = parse_int(0, M.max_cap), about = "a number of pixels, 0 for no cap", apply = true },
+  ["defaults.max_height"] = { parse = parse_int(0, M.max_cap), about = "a number of pixels, 0 for no cap", apply = true },
   ["defaults.align_x"] = { parse = parse_int(0, 100), about = "0 to 100, with 50 the centre", apply = true },
   ["defaults.align_y"] = { parse = parse_int(0, 100), about = "0 to 100, with 50 the centre", apply = true },
 }

@@ -16,5 +16,11 @@ if command -v node >/dev/null; then
 else
   echo "skip: node not installed (model.test.mjs)"
 fi
+# The two config readers against each other: needs both runtimes.
+if command -v lua >/dev/null && command -v node >/dev/null; then
+  node tests/readers.test.mjs || status=1
+else
+  echo "skip: lua or node not installed (readers.test.mjs)"
+fi
 tests/loader_install_test.sh || status=1
 exit $status

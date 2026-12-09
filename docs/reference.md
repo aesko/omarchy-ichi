@@ -112,7 +112,9 @@ the workspace stays on after that.
 State lives in `~/.config/ichi/ichi.json` (under `$XDG_CONFIG_HOME` when it
 is set), plain JSON you can read, edit and keep in your dotfiles. Edits apply
 within a second. A malformed entry is
-dropped. A file that does not parse at all, say one missing a brace, or that
+dropped, and a field holding the wrong kind of value, `"65"` or `null` where
+a number belongs, counts as not set. A key given twice takes its last value,
+as any JSON reader would have it. A file that does not parse at all, say one missing a brace, or that
 cannot be read, is left as it is: Ichi keeps the last good settings, tells you
 whatever `settings.notify` says, shows it in `ichi status`, and saves nothing
 until the file is fixed. A save that fails leaves the file as it was and says
@@ -171,7 +173,8 @@ arrow-key nudge replaces that with a fixed `size` entry, and `reset` puts
 
 - `max_width` and `max_height` cap the window in pixels, whatever the
   percentage works out to. On a scaled monitor these are scaled pixels, as
-  `hyprctl clients` reports them. Omit or set to `0` for no cap.
+  `hyprctl clients` reports them. Omit or set to `0` for no cap; the most a
+  cap can be is 100000.
 - `align_x` and `align_y` say where the box sits in the space around it: `0`
   is the left or top edge, `50` the centre, `100` the right or bottom. Normal
   gaps are always kept.

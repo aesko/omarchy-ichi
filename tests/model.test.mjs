@@ -80,7 +80,9 @@ test("parseConfig normalizes and drops bad entries", () => {
       "x": { mode: "size", width: 50, height: 50 },
     },
   }))
-  assert.deepEqual(config.defaults, { width: 60, height: 75 })
+  // A number given as a string is not set, as in ichi.lua, so the default
+  // height holds rather than the 75 the panel used to show.
+  assert.deepEqual(config.defaults, { width: 60, height: 80 })
   // A step under defaults, where it lived before 0.2, is no longer read.
   assert.deepEqual(config.settings, { step: 5, fine_step: 1, notify: "changes", all_workspaces: false, max_windows: 1, paused: false })
   assert.deepEqual(config.workspaces["2"], { mode: "size", width: 70, height: 80 })

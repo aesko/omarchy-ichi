@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+The panel and Ichi now read a hand-edited config the same way, so the panel
+never shows a size Hyprland is not applying. Nothing to do: a file Ichi wrote
+reads as it did.
+
+### Fixed
+
+- **A value of the wrong kind counts as not set, in the panel too.** A width
+  of `"65"`, `null`, `true` or `[65]` showed as 65 or 10 in the panel while
+  Ichi applied the default. Both now take only a real number.
+- **Numbers are read as JSON writes them.** `6.5e1` was read as 6; it is 65.
+- **A field is read only from its own entry.** A `"width"` or `"enabled"`
+  inside an object Ichi does not know about, placed before the real one,
+  was taken for it.
+- **A key given twice takes its last value**, as the panel always had it. A
+  monitor block or preset given twice was kept twice, the first one winning;
+  a workspace whose last value was `null` kept the one before.
+- **A huge cap no longer stops Ichi saving.** A hand-edited `max_width` of
+  twenty digits made every save fail; caps now stop at 100000 pixels, as
+  `ichi set` already did.
+- **The same config always saves as the same file.** Workspace keys such as
+  `"2"` and `"2 "` sorted as equals and could swap places from one save to
+  the next.
+
 ## 1.1.1 — 2026-11-19
 
 Settings that were saved but did not come back after a reload now do. Nothing
